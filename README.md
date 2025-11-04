@@ -7,7 +7,7 @@ Nudging is an empirical data assimilation technique that incorporates an observa
 
 ## Setup
 1. clone this repository: `git clone https://github.com/jaeminoh/nnn.git`
-2. enter to the directory: `cd oda`
+2. enter to the directory: `cd nnn`
 3. install [uv](https://docs.astral.sh/uv/getting-started/installation/).
 4. setup via `bash setup.sh` and then activate the environment `source .venv/bin/activate`.
 
