@@ -15,7 +15,7 @@ etils==1.12.2
 executing==2.2.0
 filelock==3.18.0
 fire==0.7.0
-fonttools==4.57.0
+fonttools==4.60.2
 identify==2.6.9
 ipykernel==6.29.5
 ipython==9.1.0
