@@ -82,7 +82,7 @@ traitlets==5.14.3
 tree-math==0.2.1
 typing-extensions==4.13.2
 tzdata==2025.2
-virtualenv==20.30.0
+virtualenv==20.36.1
 wadler-lindig==0.1.4
 wcwidth==0.2.13
 xarray==2025.4.0
