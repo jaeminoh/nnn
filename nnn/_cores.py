@@ -32,8 +32,10 @@ class DynamicalCore:
 
     def forecast(self, u0):
         "Repeated application of the `_step` for `self.inner_steps` times."
-        for _ in range(self.inner_steps):
-            u0 = self._step(u0)
+        def scan_fn(u, _):
+            u_next = self._step(u)
+            return u_next, None
+        u0, _ = jax.lax.scan(scan_fn, u0, None, length=self.inner_steps)
         return u0
 
     def solve(self, u0, tt):
