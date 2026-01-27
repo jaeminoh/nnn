@@ -11,9 +11,10 @@ from nnn import Filter
 from nnn.nudgings import NNNTerm, LinearTerm
 from nnn.observation import UniformSubsample
 from nnn.utils import DataLoader, Optimization, test_on, rmse
+from nnn.enkf import EnsembleKalmanFilter
 
 
-def main(
+def nudging(
     filter_type: str = "nonlinear",
     noise_level: float = 0.75,
     sensor_every: int = 1,
@@ -123,7 +124,56 @@ def main(
     """
 
 
+def enkf(
+    noise_level: float,
+    sensor_every: int = 1,
+    num_ensembles: int = 20,
+    inner_steps: int = 10,
+):
+    model = KolmogorovFlow(inner_steps=inner_steps)
+    observation_operator = UniformSubsample(
+        num_spatial_dims=2, sensor_every=sensor_every
+    )
+
+    us = np.load("data/KolmogorovFlow/test.npz")["sol"]
+    ys = jax.vmap(observation_operator)(us)
+    ys += np.random.standard_normal(ys.shape) * noise_level
+    u0 = us[0]
+    u0 += np.random.standard_normal(u0.shape) * noise_level
+    P = np.eye(u0.size) * 100
+
+    @jax.jit
+    def hx(u):
+        return observation_operator(u.reshape(u0.shape)).ravel()
+
+    @jax.jit
+    def fx(u, dt):
+        return model.forecast(u.reshape(u0.shape)).ravel()
+
+    enkf = EnsembleKalmanFilter(
+        x=u0,
+        P=P,
+        dim_z=ys[0].size,
+        dt=model.dt * model.inner_steps,
+        N=num_ensembles,
+        hx=hx,
+        fx=fx,
+    )
+
+    analyses = []
+    for u, y in zip(us, ys):
+        enkf.update(y, noise_level**2)
+        analyses.append(enkf.x_post)
+        enkf.predict()
+
+    analyses = np.stack(analyses).squeeze()
+    print(f"""
+          RMSE:  {rmse(analyses, us)}
+          nRMSE: {rmse(analyses, us, normalize=True)}
+          =============================""")
+
+
 if __name__ == "__main__":
     import fire
 
-    fire.Fire(main)
+    fire.Fire({"enkf": enkf, "nudging": nudging})

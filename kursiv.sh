@@ -1,7 +1,4 @@
-export CUDA_VISIBLE_DEVICES=6
-export XLA_PYTHON_CLIENT_PREALLOCATE=false
-
-echo "Kursiv: linear vs. nonlinear"
+echo "Kursiv: enkf vs. linear vs. nonlinear"
 
 filter_types=("linear" "nonlinear")
 
@@ -10,12 +7,14 @@ sensor_every=4
 method="etdrk4"
 
 python example/kursiv/make_data.py --draw_plot=True
-for i in {0..1}
-do
-    filter_type=${filter_types[$i]}
-    #method=${methods[$i]}
-    #inner_step=${inner_steps[$i]}
-    python example/kursiv/main.py --filter_type=$filter_type --method=$method --sensor_every=$sensor_every \
-    --noise_level=$noise --include_training=True
-    #cp data/Kursiv_${filter_type}_Noise${noise}Obs${sensor_every}Rank20_test2.npz ../../figures/data/kursiv_${filter_type}.npz
-done
+python example/kursiv/main.py enkf --noise_level=$noise --sensor_every=$sensor_every \
+    --num_ensembles=100
+# for i in {0..1}
+# do
+#     filter_type=${filter_types[$i]}
+#     #method=${methods[$i]}
+#     #inner_step=${inner_steps[$i]}
+#     python example/kursiv/main.py nudging --filter_type=$filter_type --method=$method --sensor_every=$sensor_every \
+#     --noise_level=$noise --include_training=True
+#     #cp data/Kursiv_${filter_type}_Noise${noise}Obs${sensor_every}Rank20_test2.npz ../../figures/data/kursiv_${filter_type}.npz
+# done

@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
+from nnn.enkf import EnsembleKalmanFilter
 from nnn import Filter
 from nnn.equations import Lorenz96
 from nnn.nudgings import NNNTerm, LinearTerm
@@ -12,7 +13,7 @@ from nnn.observation import UniformSubsample
 from nnn.utils import DataLoader, Optimization, test_on, visualize, rmse
 
 
-def main(
+def nudging(
     Nx: int,
     forcing: float,
     noise_level: float,
@@ -115,7 +116,57 @@ def main(
           =============================""")
 
 
+def enkf(
+    Nx: int,
+    forcing: float,
+    noise_level: float,
+    sensor_every: int = 1,
+    num_ensembles: int = 20,
+):
+    l96 = Lorenz96(Nx=Nx, inner_steps=15, forcing=forcing)
+    observation_operator = UniformSubsample(
+        num_spatial_dims=1, sensor_every=sensor_every
+    )
+
+    us = np.load("data/Lorenz96/test.npz")["sol"]
+    ys = jax.vmap(observation_operator)(us)
+    ys += np.random.standard_normal(ys.shape) * noise_level
+    u0 = us[0, :]
+    u0 += np.random.standard_normal(u0.shape) * noise_level
+    P = np.eye(len(u0)) * 100
+
+    @jax.jit
+    def hx(u):
+        return observation_operator(u)
+
+    @jax.jit
+    def fx(u, dt):
+        return l96.forecast(u)
+
+    enkf = EnsembleKalmanFilter(
+        x=u0,
+        P=P,
+        dim_z=Nx // sensor_every,
+        dt=l96.dt * l96.inner_steps,
+        N=num_ensembles,
+        hx=hx,
+        fx=fx,
+    )
+
+    analyses = []
+    for u, y in zip(us, ys):
+        enkf.update(y, noise_level**2)
+        analyses.append(enkf.x_post)
+        enkf.predict()
+
+    analyses = np.stack(analyses).squeeze()
+    print(f"""
+          RMSE:  {rmse(analyses, us)}
+          nRMSE: {rmse(analyses, us, normalize=True)}
+          =============================""")
+
+
 if __name__ == "__main__":
     import fire
 
-    fire.Fire(main)
+    fire.Fire({"enkf": enkf, "nudging": nudging})
