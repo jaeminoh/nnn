@@ -1,3 +1,5 @@
+import jax
+import jax.numpy as jnp
 from beartype import beartype as typechecker
 from jaxtyping import ArrayLike, Float, jaxtyped
 
@@ -15,3 +17,10 @@ class UniformSubsample(ObservationOperator):
             return x[:: self.sensor_every]
         elif self.num_spatial_dims == 2:
             return x[:: self.sensor_every, :: self.sensor_every]
+
+    def _call(self, x_flat, shape):
+        return self(x_flat.reshape(shape)).ravel()
+
+    def get_matrix(self, x):
+        eye = jnp.eye(x.size)
+        return jax.vmap(self._call, (0, None), -1)(eye, x.shape)

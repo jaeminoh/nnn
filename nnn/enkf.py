@@ -25,10 +25,13 @@ from numpy.random import multivariate_normal
 
 
 class EnsembleTransformKalmanFilter:
-    def __init__(self, model, observation_operator, noise_level):
+    def __init__(
+        self, model, observation_operator, noise_level, inflation: float = 1.0
+    ):
         self.model = model
-        self.observation_operator = observation_operator
+        self.H = observation_operator
         self.noise_level = noise_level
+        self.inflation = inflation
 
     def analysis(self, us, y, key):
         ensemble_size = us.shape[0]
@@ -36,14 +39,15 @@ class EnsembleTransformKalmanFilter:
         us_prior = jax.vmap(self.model)(us) + jax.random.normal(key, us.shape) * 0.3
         u_prior = jnp.mean(us_prior, axis=0)
         X = (us_prior - u_prior).T / jnp.sqrt(ensemble_size - 1)
-        HX = jax.vmap(self.observation_operator)(X.T).T
+        C = X @ X.T * self.inflation  # multiplicative inflation
+        HX = self.H @ X
 
         K = (
-            X
-            @ HX.T
+            C
+            @ self.H.T
             @ jnp.linalg.inv(HX @ HX.T + self.noise_level**2 * jnp.eye(HX.shape[0]))
         )
-        innovation = y - self.observation_operator(u_prior)
+        innovation = y - self.H @ u_prior
         u_posterior = u_prior + K @ innovation
 
         eig_values, eig_vectors = jnp.linalg.eigh(
