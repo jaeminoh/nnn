@@ -13,14 +13,47 @@ This is licensed under an MIT license. See the readme.MD file
 for more information.
 """
 
-
-from __future__ import (absolute_import, division, print_function,
-                        unicode_literals)
+from __future__ import absolute_import, division, print_function, unicode_literals
 
 from copy import deepcopy
+
+import jax
+import jax.numpy as jnp
 import numpy as np
 from numpy import dot, zeros, eye, outer
 from numpy.random import multivariate_normal
+
+
+class EnsembleTransformKalmanFilter:
+    def __init__(self, model, observation_operator, noise_level):
+        self.model = model
+        self.observation_operator = observation_operator
+        self.noise_level = noise_level
+
+    def analysis(self, us, y, key):
+        ensemble_size = us.shape[0]
+
+        us_prior = jax.vmap(self.model)(us) + jax.random.normal(key, us.shape) * 0.3
+        u_prior = jnp.mean(us_prior, axis=0)
+        X = (us_prior - u_prior).T / jnp.sqrt(ensemble_size - 1)
+        HX = jax.vmap(self.observation_operator)(X.T).T
+
+        K = (
+            X
+            @ HX.T
+            @ jnp.linalg.inv(HX @ HX.T + self.noise_level**2 * jnp.eye(HX.shape[0]))
+        )
+        innovation = y - self.observation_operator(u_prior)
+        u_posterior = u_prior + K @ innovation
+
+        eig_values, eig_vectors = jnp.linalg.eigh(
+            jnp.eye(ensemble_size) + HX.T @ HX / self.noise_level**2
+        )
+        T_sqrt = eig_vectors @ jnp.diag(1 / jnp.sqrt(eig_values)) @ eig_vectors.T
+
+        X_post = X @ T_sqrt
+        us_post = X_post.T + u_posterior
+        return us_post
 
 
 class EnsembleKalmanFilter(object):
@@ -152,10 +185,10 @@ class EnsembleKalmanFilter(object):
 
     def __init__(self, x, P, dim_z, dt, N, hx, fx):
         if dim_z <= 0:
-            raise ValueError('dim_z must be greater than zero')
+            raise ValueError("dim_z must be greater than zero")
 
         if N <= 0:
-            raise ValueError('N must be greater than zero')
+            raise ValueError("N must be greater than zero")
 
         dim_x = len(x)
         self.dim_x = dim_x
@@ -165,19 +198,18 @@ class EnsembleKalmanFilter(object):
         self.hx = hx
         self.fx = fx
         self.K = np.zeros((dim_x, dim_z))
-        self.z = np.array([[None]*self.dim_z]).T
-        self.S = np.zeros((dim_z, dim_z))   # system uncertainty
+        self.z = np.array([[None] * self.dim_z]).T
+        self.S = np.zeros((dim_z, dim_z))  # system uncertainty
         self.SI = np.zeros((dim_z, dim_z))  # inverse system uncertainty
 
         self.initialize(x, P)
-        self.Q = eye(dim_x)       # process uncertainty
-        self.R = eye(dim_z)       # state uncertainty
+        self.Q = eye(dim_x)  # process uncertainty
+        self.R = eye(dim_z)  # state uncertainty
         self.inv = np.linalg.inv
 
         # used to create error terms centered at 0 mean for state and measurement
         self._mean = np.zeros(dim_x)
         self._mean_z = np.zeros(dim_z)
-
 
     def initialize(self, x, P):
         """
@@ -196,7 +228,7 @@ class EnsembleKalmanFilter(object):
         """
 
         if x.ndim != 1:
-            raise ValueError('x must be a 1D array')
+            raise ValueError("x must be a 1D array")
 
         self.sigmas = multivariate_normal(mean=x, cov=P, size=self.N)
         self.x = x
@@ -209,7 +241,6 @@ class EnsembleKalmanFilter(object):
         # these will always be a copy of x,P after update() is called
         self.x_post = self.x.copy()
         self.P_post = self.P.copy()
-
 
     def update(self, z, R=None):
         """
@@ -228,7 +259,7 @@ class EnsembleKalmanFilter(object):
         """
 
         if z is None:
-            self.z = np.array([[None]*self.dim_z]).T
+            self.z = np.array([[None] * self.dim_z]).T
             self.x_post = self.x.copy()
             self.P_post = self.P.copy()
             return
@@ -252,15 +283,14 @@ class EnsembleKalmanFilter(object):
         for sigma in sigmas_h:
             s = sigma - z_mean
             P_zz += outer(s, s)
-        P_zz = P_zz / (N-1) + R
+        P_zz = P_zz / (N - 1) + R
         self.S = P_zz
         self.SI = self.inv(self.S)
-
 
         P_xz = 0
         for i in range(N):
             P_xz += outer(self.sigmas[i] - self.x, sigmas_h[i] - z_mean)
-        P_xz /= N-1
+        P_xz /= N - 1
 
         self.K = dot(P_xz, self.inv(P_zz))
 
@@ -276,13 +306,13 @@ class EnsembleKalmanFilter(object):
         self.x_post = self.x.copy()
         self.P_post = self.P.copy()
 
-
     def predict(self):
-        """ Predict next position. """
+        """Predict next position."""
 
         N = self.N
         for i, s in enumerate(self.sigmas):
             self.sigmas[i] = self.fx(s, self.dt)
+        # self.sigmas = jax.vmap(self.fx, (0, None))(self.sigmas, self.dt)
 
         e = multivariate_normal(self._mean, self.Q, N)
         self.sigmas += e
@@ -292,45 +322,47 @@ class EnsembleKalmanFilter(object):
             sx = s - self.x
             P += outer(sx, sx)
 
-        self.P = P / (N-1)
+        self.P = P / (N - 1)
 
         # save prior
         self.x_prior = np.copy(self.x)
         self.P_prior = np.copy(self.P)
 
-
     def __repr__(self):
-        return '\n'.join([
-            'EnsembleKalmanFilter object',
-            f'dim_x: {self.dim_x}',
-            f'dim_z: {self.dim_z}',
-            f'dt: {self.dt}',
-            f'x: {self.x}',
-            f'P: {self.P}',
-            f'x_prior: {self.x_prior}',
-            f'P_prior: {self.P_prior}',
-            f'Q: {self.Q}',
-            f'R: {self.R}',
-            f'K: {self.K}',
-            f'S: {self.S}',
-            f'sigmas: {self.sigmas}',
-            f'hx: {self.hx}',
-            f'fx: {self.fx}'
-            ])
+        return "\n".join(
+            [
+                "EnsembleKalmanFilter object",
+                f"dim_x: {self.dim_x}",
+                f"dim_z: {self.dim_z}",
+                f"dt: {self.dt}",
+                f"x: {self.x}",
+                f"P: {self.P}",
+                f"x_prior: {self.x_prior}",
+                f"P_prior: {self.P_prior}",
+                f"Q: {self.Q}",
+                f"R: {self.R}",
+                f"K: {self.K}",
+                f"S: {self.S}",
+                f"sigmas: {self.sigmas}",
+                f"hx: {self.hx}",
+                f"fx: {self.fx}",
+            ]
+        )
+
 
 if __name__ == "__main__":
+
     def hx(x):
         return np.array([x[0]])
 
-    F = np.array([[1., 1.],
-                    [0., 1.]])
+    F = np.array([[1.0, 1.0], [0.0, 1.0]])
+
     def fx(x, dt):
         return np.dot(F, x)
 
-    x = np.array([0., 1.])
-    P = np.eye(2) * 100.
+    x = np.array([0.0, 1.0])
+    P = np.eye(2) * 100.0
     dt = 0.1
-    f = EnsembleKalmanFilter(x=x, P=P, dim_z=1, dt=dt, N=8,
-                hx=hx, fx=fx)
+    f = EnsembleKalmanFilter(x=x, P=P, dim_z=1, dt=dt, N=8, hx=hx, fx=fx)
 
     print(f)
