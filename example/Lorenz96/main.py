@@ -3,10 +3,10 @@ import numpy as np
 import optax
 import jax
 import jax.numpy as jnp
+import jax.random as jr
 import matplotlib.pyplot as plt
 
-from nnn.enkf import EnsembleKalmanFilter
-from nnn import Filter
+import nnn
 from nnn.equations import Lorenz96
 from nnn.nudgings import NNNTerm, LinearTerm
 from nnn.observation import UniformSubsample
@@ -45,7 +45,7 @@ def nudging(
     assimilation_window = 15
     model = Lorenz96(Nx=Nx, inner_steps=assimilation_window, forcing=forcing)
     observe = UniformSubsample(sensor_every=sensor_every)
-    filter = Filter(model=model, observe=observe)
+    filter = nnn.Filter(model=model, observe=observe)
     if filter_type == "nonlinear":
         net = NNNTerm(
             stride=sensor_every,
@@ -123,7 +123,16 @@ def enkf(
     sensor_every: int = 1,
     num_ensembles: int = 20,
 ):
-    l96 = Lorenz96(Nx=Nx, inner_steps=15, forcing=forcing)
+    print(f"""
+          ==============================
+          Configurations:
+          forcing: {forcing}
+          noise_level: {noise_level}
+          sensor_every: {sensor_every}
+          Nx: {Nx}
+          num_ensembles: {num_ensembles}
+          """)
+    model = Lorenz96(Nx=Nx, inner_steps=15, forcing=forcing)
     observation_operator = UniformSubsample(
         num_spatial_dims=1, sensor_every=sensor_every
     )
@@ -133,7 +142,7 @@ def enkf(
     ys += np.random.standard_normal(ys.shape) * noise_level
     u0 = us[0, :]
     u0 += np.random.standard_normal(u0.shape) * noise_level
-    P = np.eye(len(u0)) * 100
+    P = np.eye(len(u0))
 
     @jax.jit
     def hx(u):
@@ -141,13 +150,13 @@ def enkf(
 
     @jax.jit
     def fx(u, dt):
-        return l96.forecast(u)
+        return model.forecast(u)
 
-    enkf = EnsembleKalmanFilter(
+    enkf = nnn.EnsembleKalmanFilter(
         x=u0,
         P=P,
         dim_z=Nx // sensor_every,
-        dt=l96.dt * l96.inner_steps,
+        dt=model.dt * model.inner_steps,
         N=num_ensembles,
         hx=hx,
         fx=fx,
@@ -159,7 +168,57 @@ def enkf(
         analyses.append(enkf.x_post)
         enkf.predict()
 
+
+def etkf(
+    Nx: int,
+    forcing: float,
+    noise_level: float,
+    sensor_every: int = 1,
+    num_ensembles: int = 20,
+    inflation: float = 1.0,
+    halfwidth: int | None = None,
+    seed: int = 29,
+):
+    print(f"""
+          ==============================
+          Configurations:
+          forcing: {forcing}
+          noise_level: {noise_level}
+          sensor_every: {sensor_every}
+          Nx: {Nx}
+          num_ensembles: {num_ensembles}
+          """)
+    model = Lorenz96(Nx=Nx, inner_steps=15, forcing=forcing)
+    observation_operator = UniformSubsample(
+        num_spatial_dims=1, sensor_every=sensor_every
+    )
+
+    us = np.load("data/Lorenz96/test.npz")["sol"]
+    ys = jax.vmap(observation_operator)(us)
+    ys += np.random.standard_normal(ys.shape) * noise_level
+    u0 = us[0, :]
+    u0 += np.random.standard_normal(u0.shape) * noise_level
+    key, subkey = jr.split(jr.key(seed))
+
+    if halfwidth is None:
+        L = 1
+    else:
+        L = nnn.localization(jnp.arange(Nx), Nx, halfwidth=halfwidth)
+
+    etkf = nnn.EnsembleTransformKalmanFilter(
+        model.forecast, observation_operator.get_matrix(u0), noise_level, inflation, L
+    )
+    _us = u0 + jax.random.normal(subkey, (num_ensembles, Nx))
+    analysis = jax.jit(etkf.analysis)
+
+    analyses = []
+    for y in ys:
+        key, subkey = jr.split(key)
+        _us = analysis(_us, y, subkey)
+        analyses.append(_us.mean(0))
+
     analyses = np.stack(analyses).squeeze()
+
     print(f"""
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
@@ -169,4 +228,4 @@ def enkf(
 if __name__ == "__main__":
     import fire
 
-    fire.Fire({"enkf": enkf, "nudging": nudging})
+    fire.Fire({"enkf": enkf, "etkf": etkf, "nnn": nudging})
