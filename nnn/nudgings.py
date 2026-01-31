@@ -4,15 +4,25 @@ import jax.random as jr
 import jax.numpy as jnp
 from beartype import beartype as typechecker
 from jaxtyping import ArrayLike, Float, Key, jaxtyped
+from typing import Union
 
 from nnn._cores import NudgingTerm
 
 
 class LinearTerm(NudgingTerm):
+    """Linear nudging term using a learned matrix.
+
+    Attributes:
+        linear: Linear layer mapping observations to state corrections
+        d_in: Number of spatial dimensions
+    """
+
     linear: eqx.nn.Linear
     d_in: int = eqx.field(static=True)
 
-    def __init__(self, d_in: int, Nx: int, sensor_every: int, key=jr.key(4321)):
+    def __init__(
+        self, d_in: int, Nx: int, sensor_every: int, key: Key = jr.key(4321)
+    ) -> None:
         self.d_in = d_in
         No = Nx // sensor_every
         if d_in == 1:
@@ -23,6 +33,15 @@ class LinearTerm(NudgingTerm):
     def __call__(
         self, u: Float[ArrayLike, "*Nx"], innovation: Float[ArrayLike, "*No"]
     ) -> Float[ArrayLike, "*Nx"]:
+        """Apply linear nudging correction.
+
+        Args:
+            u: Current state (not used in linear term)
+            innovation: Observation-minus-forecast residual
+
+        Returns:
+            Nudging increment
+        """
         if self.d_in == 1:
             return self.linear(innovation)
         elif self.d_in == 2:
@@ -31,16 +50,31 @@ class LinearTerm(NudgingTerm):
 
 
 class MultiLayerPerceptron(eqx.Module):
+    """Fully-connected neural network with tanh activation.
+
+    Attributes:
+        layers: List of linear layers
+    """
+
     layers: list[eqx.nn.Linear]
 
     def __init__(
         self,
-        d_in: str | int = 2,
+        d_in: Union[str, int] = 2,
         width: int = 32,
         depth: int = 4,
-        d_out: str | int = "scalar",
+        d_out: Union[str, int] = "scalar",
         key: Key = jr.key(4321),
-    ):
+    ) -> None:
+        """Initialize MLP.
+
+        Args:
+            d_in: Input dimension
+            width: Hidden layer width
+            depth: Number of layers
+            d_out: Output dimension
+            key: Random key for initialization
+        """
         layers = [d_in] + [width] * (depth - 1) + [d_out]
         keys = jr.split(key, depth)
         self.layers = [
@@ -48,13 +82,28 @@ class MultiLayerPerceptron(eqx.Module):
             for _in, _out, _k in zip(layers[:-1], layers[1:], keys)
         ]
 
-    def __call__(self, x):
+    def __call__(self, x: Float[ArrayLike, "..."]) -> Float[jnp.ndarray, "..."]:
+        """Forward pass through network.
+
+        Args:
+            x: Input array
+
+        Returns:
+            Network output
+        """
         for layer in self.layers[:-1]:
             x = jax.nn.tanh(layer(x))
         return self.layers[-1](x).squeeze()
 
 
 class AutoEncoder(eqx.Module):
+    """Convolutional autoencoder for spatial fields.
+
+    Attributes:
+        encoders: List of transpose convolutional layers
+        decoders: List of convolutional layers
+    """
+
     encoders: list[eqx.nn.ConvTranspose]
     decoders: list[eqx.nn.Conv]
 
@@ -66,7 +115,16 @@ class AutoEncoder(eqx.Module):
         stride: int = 1,
         key: Key = jr.key(4321),
         num_spatial_dim: int = 1,
-    ):
+    ) -> None:
+        """Initialize autoencoder.
+
+        Args:
+            num_channels: Number of feature channels
+            kernel_size: Convolutional kernel size
+            stride: Stride for encoder
+            key: Random key for initialization
+            num_spatial_dim: Number of spatial dimensions (1 or 2)
+        """
         key1, key2 = jr.split(key)
         hidden_channels_list = [1] + [num_channels] * 3
         strides_list = [stride]

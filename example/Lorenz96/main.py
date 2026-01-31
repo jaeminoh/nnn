@@ -1,22 +1,22 @@
-import equinox as eqx
+import time
 import numpy as np
-import optax
 import jax
-import jax.numpy as jnp
 import jax.random as jr
-import matplotlib.pyplot as plt
 
 import nnn
 from nnn.equations import Lorenz96
-from nnn.nudgings import NNNTerm, LinearTerm
 from nnn.observation import UniformSubsample
-from nnn.utils import DataLoader, Optimization, test_on, visualize, rmse
+from nnn.utils import rmse, print_device_info
+from nnn.experiment import run_nudging_experiment, plot_error_comparison
+
+
+print_device_info()
 
 
 def nudging(
-    Nx: int,
-    forcing: float,
-    noise_level: float,
+    Nx: int = 40,
+    forcing: float = 8.0,
+    noise_level: float = 0.1854,
     filter_type: str = "nonlinear",
     sensor_every: int = 1,
     rank: int = 20,
@@ -26,94 +26,34 @@ def nudging(
     test_unroll_length: int = 400,
     unroll_length: int = 5,
 ):
-    path = "data/Lorenz96"
-    fname = f"{path}/{filter_type}_Forcing{int(forcing)}Noise{noise_level}Obs{sensor_every}Nx{Nx}"
-    print(f"""
-          ==============================
-          Configurations:
-          filter_type: {filter_type}
-          forcing: {forcing}
-          noise_level: {noise_level}
-          sensor_every: {sensor_every}
-          rank: {rank}
-          Nx: {Nx}
-          lr0: {lr0}
-          epoch: {epoch}
-          include_training: {include_training}
-          unroll_length: {unroll_length}
-          """)
+    """Run neural network nudging experiment for Lorenz96."""
     assimilation_window = 15
     model = Lorenz96(Nx=Nx, inner_steps=assimilation_window, forcing=forcing)
     observe = UniformSubsample(sensor_every=sensor_every)
-    filter = nnn.Filter(model=model, observe=observe)
-    if filter_type == "nonlinear":
-        net = NNNTerm(
-            stride=sensor_every,
-            Nx=Nx,
-            num_channels=rank,
-            num_spatial_dims=1,
-        )
-    elif filter_type == "linear":
-        net = LinearTerm(
-            d_in=1,
-            Nx=Nx,
-            sensor_every=sensor_every,
-        )
-    data_loader = DataLoader(path, observe, noise_level=noise_level)
 
-    if include_training:
-        opt = Optimization(lr0=lr0, algorithm=optax.adam, epoch=epoch)
-        train_data = data_loader.load_train(unroll_length=unroll_length)
-        # u0, uu, _ = train_data
-        # uu = np.concatenate([u0[:,None,:], uu], axis=1)
-        # filter.mean = np.mean(uu, axis=(0,1))
-        # filter.std = np.std(uu, axis=(0,1)) + 1e-3
-        # del u0, uu
-        net, loss_traj = opt.solve(fname, filter, net, train_data)
-    else:
-        net = eqx.tree_deserialise_leaves(f"{fname}.eqx", net)
-        loss_traj = np.ones((epoch // 100,))
-
-    uu = test_on(
-        f"{path}/train",
-        filter,
-        net,
-        data_loader=data_loader,
-        unroll_length=test_unroll_length,
+    results = run_nudging_experiment(
+        model=model,
+        observe=observe,
+        data_path="data/Lorenz96",
+        Nx=Nx,
+        filter_type=filter_type,
+        noise_level=noise_level,
+        sensor_every=sensor_every,
+        rank=rank,
+        lr0=lr0,
+        epoch=epoch,
+        include_training=include_training,
+        unroll_length=unroll_length,
+        test_unroll_length=test_unroll_length,
+        num_spatial_dims=1,
+        config_extras={"Nx": Nx, "forcing": forcing},
     )
-    visualize(uu, loss_traj, fname=fname + "_train")
 
-    uu = test_on(
-        f"{path}/test",
-        filter,
-        net,
-        data_loader=data_loader,
-        unroll_length=test_unroll_length,
-    )
-    uu.save(fname + "_test")
-    visualize(uu, loss_traj, fname=fname + "_test")
+    # Plot error comparison
+    fname = f"data/Lorenz96/{filter_type}_Forcing{int(forcing)}Noise{noise_level}Obs{sensor_every}Nx{Nx}"
+    plot_error_comparison(results["test"], fname)
 
-    plt.cla()
-    plt.figure()
-    norm_reference = jax.vmap(jnp.linalg.norm)(uu.reference)
-    err_baseline = (
-        jax.vmap(jnp.linalg.norm)(uu.baseline - uu.reference) / norm_reference
-    )
-    err_forecast = (
-        jax.vmap(jnp.linalg.norm)(uu.forecast - uu.reference) / norm_reference
-    )
-    plt.semilogy(uu.tt[1:], err_baseline, label="without assimilation")
-    plt.semilogy(uu.tt[1:], err_forecast, "--", label="with assimilation")
-    plt.xlabel("time")
-    plt.ylabel(r"Relative $L^2$ error")
-    plt.tight_layout()
-    plt.legend()
-    plt.savefig(f"{fname}_err.pdf", dpi=300)
-
-    print(f"""
-          RMSE:  {rmse(uu.forecast, uu.reference)}
-          nRMSE: {rmse(uu.forecast, uu.reference, normalize=True)}
-          =============================""")
+    return results
 
 
 def enkf(
@@ -163,10 +103,20 @@ def enkf(
     )
 
     analyses = []
+    tic = time.time()
     for u, y in zip(us, ys):
         enkf.update(y, noise_level**2)
         analyses.append(enkf.x_post)
         enkf.predict()
+    toc = time.time()
+
+    analyses = np.stack(analyses).squeeze()
+
+    print(f"""
+          Elapsed time: {toc - tic:.3e}s, {len(ys) / (toc - tic):.2f}it/s.
+          RMSE:  {rmse(analyses, us)}
+          nRMSE: {rmse(analyses, us, normalize=True)}
+          =============================""")
 
 
 def etkf(
@@ -203,23 +153,28 @@ def etkf(
     if halfwidth is None:
         L = 1
     else:
-        L = nnn.localization(jnp.arange(Nx), Nx, halfwidth=halfwidth)
+        L = nnn.localization(np.arange(Nx), Nx, halfwidth=halfwidth)
 
     etkf = nnn.EnsembleTransformKalmanFilter(
         model.forecast, observation_operator.get_matrix(u0), noise_level, inflation, L
     )
     _us = u0 + jax.random.normal(subkey, (num_ensembles, Nx))
     analysis = jax.jit(etkf.analysis)
+    # warmup
+    _ = analysis(_us, ys[0], subkey)
 
     analyses = []
+    tic = time.time()
     for y in ys:
         key, subkey = jr.split(key)
         _us = analysis(_us, y, subkey)
         analyses.append(_us.mean(0))
+    toc = time.time()
 
     analyses = np.stack(analyses).squeeze()
 
     print(f"""
+          Elapsed time: {toc - tic:.3e}s, {len(ys) / (toc - tic):.2f}it/s.
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")

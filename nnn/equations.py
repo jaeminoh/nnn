@@ -1,5 +1,7 @@
 import jax.numpy as jnp
 import numpy as np
+from jaxtyping import Float, ArrayLike
+from typing import Callable
 
 from nnn._cores import DynamicalCore
 
@@ -27,14 +29,30 @@ class Lorenz96(DynamicalCore):
         self.ii_minus_2 = np.mod(ii - 2, self.Nx)
         self.forcing = forcing
 
-    def __call__(self, u):
+    def __call__(self, u: Float[ArrayLike, " Nx"]) -> Float[jnp.ndarray, " Nx"]:
+        """Compute time derivative of state.
+
+        Args:
+            u: Current state vector
+
+        Returns:
+            Time derivative du/dt
+        """
         return (
             (u[self.ii_plus_1] - u[self.ii_minus_2]) * u[self.ii_minus_1]
             - u
             + self.forcing
         )
 
-    def _step(self, u0):
+    def _step(self, u0: Float[ArrayLike, " Nx"]) -> Float[jnp.ndarray, " Nx"]:
+        """Single time step using RK4.
+
+        Args:
+            u0: Current state
+
+        Returns:
+            State at next time step
+        """
         return _rk4(self, u0, self.dt)
 
 
@@ -65,12 +83,28 @@ class Kursiv(DynamicalCore):
         if self.method == "etdrk4":
             self._etdrk4_precompute()
 
-    def __call__(self, u):
+    def __call__(self, u: Float[ArrayLike, " Nx"]) -> Float[jnp.ndarray, " Nx"]:
+        """Compute time derivative for Kuramoto-Sivashinsky equation.
+
+        Args:
+            u: Current state vector
+
+        Returns:
+            Time derivative du/dt
+        """
         linear = jnp.fft.irfft((-(self.k**2) - self.k**4) * jnp.fft.rfft(u), self.Nx)
         nonlinear = -0.5 * jnp.fft.irfft(self.k * jnp.fft.rfft(u**2), self.Nx)
         return linear + nonlinear
 
-    def _step(self, u0):
+    def _step(self, u0: Float[ArrayLike, " Nx"]) -> Float[jnp.ndarray, " Nx"]:
+        """Single time step.
+
+        Args:
+            u0: Current state
+
+        Returns:
+            State at next time step
+        """
         if self.method == "etdrk4":
             return jnp.fft.irfft(self._etdrk4(jnp.fft.rfft(u0)), self.Nx)
         elif self.method == "forward_euler":
@@ -98,7 +132,15 @@ class Kursiv(DynamicalCore):
         self.f2 = f2
         self.f3 = f3
 
-    def _etdrk4(self, v):
+    def _etdrk4(self, v: jnp.ndarray) -> jnp.ndarray:
+        """ETDRK4 time stepper in Fourier space.
+
+        Args:
+            v: State in Fourier space
+
+        Returns:
+            Updated state in Fourier space
+        """
         Nv = -0.5 * self.k * jnp.fft.rfft(jnp.fft.irfft(v, self.Nx) ** 2)
         a = self.E2 * v + self.Q * Nv
         Na = -0.5 * self.k * jnp.fft.rfft(jnp.fft.irfft(a, self.Nx) ** 2)
@@ -110,7 +152,21 @@ class Kursiv(DynamicalCore):
         return v
 
 
-def _rk4(f: callable, u0, h: float):
+def _rk4(
+    f: Callable[[Float[ArrayLike, "..."]], Float[jnp.ndarray, "..."]],
+    u0: Float[ArrayLike, "..."],
+    h: float,
+) -> Float[jnp.ndarray, "..."]:
+    """Fourth-order Runge-Kutta time integration.
+
+    Args:
+        f: Function computing du/dt
+        u0: Current state
+        h: Time step size
+
+    Returns:
+        State at next time step
+    """
     k1 = f(u0)
     k2 = f(u0 + k1 * h / 2)
     k3 = f(u0 + k2 * h / 2)
@@ -118,5 +174,19 @@ def _rk4(f: callable, u0, h: float):
     return u0 + (k1 + 2 * k2 + 2 * k3 + k4) * h / 6
 
 
-def _forward_euler(f: callable, u0, h: float):
+def _forward_euler(
+    f: Callable[[Float[ArrayLike, "..."]], Float[jnp.ndarray, "..."]],
+    u0: Float[ArrayLike, "..."],
+    h: float,
+) -> Float[jnp.ndarray, "..."]:
+    """Forward Euler time integration.
+
+    Args:
+        f: Function computing du/dt
+        u0: Current state
+        h: Time step size
+
+    Returns:
+        State at next time step
+    """
     return u0 + h * f(u0)

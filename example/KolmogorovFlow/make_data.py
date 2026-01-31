@@ -44,13 +44,17 @@ class KolmogorovFlow(DynamicalCore):
         super().__init__(
             Nx=config.num_grids, dt=dt, inner_steps=inner_steps, **kwargs
         )  # dt, num_steps
-        self._step = jax.jit(step_fn)
+        self._step = jax.jit(jax.checkpoint(step_fn))
 
     def forecast(self, u0):
         "Repeated application of the `_step` for `self.inner_steps` times."
+
+        def scan_fn(uhat, _):
+            u_next = self._step(uhat)
+            return u_next, None
+
         u0hat = jnp.fft.rfftn(u0)
-        for _ in range(self.inner_steps):
-            u0hat = self._step(u0hat)
+        u0hat, _ = jax.lax.scan(scan_fn, u0hat, None, length=self.inner_steps)
         return jnp.fft.irfftn(u0hat)
 
 

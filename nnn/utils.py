@@ -1,3 +1,6 @@
+import time
+from typing import Union, Callable
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -13,15 +16,19 @@ from nnn.data_utils import DataLoader, Solution
 from nnn import Filter
 
 
+def _error(u):
+    return jnp.linalg.norm(u.ravel())
+
+
 @jaxtyped(typechecker=typechecker)
 def rmse(
     uu_pred: Float[ArrayLike, " Nt *Nx"],
     uu: Float[ArrayLike, " Nt *Nx"],
     normalize: bool = False,
 ) -> Scalar:
-    ee = jax.vmap(jnp.linalg.norm)(uu_pred - uu)
+    ee = jax.vmap(_error)(uu_pred - uu)
     if normalize:
-        ee = ee / jax.vmap(jnp.linalg.norm)(uu)
+        ee = ee / jax.vmap(_error)(uu)
     else:
         ee = ee / np.sqrt(np.prod(uu.shape[1:]))
     return ee.mean()
@@ -30,24 +37,46 @@ def rmse(
 def test_on(
     train_or_test: str,
     filter: Filter,
-    net,
+    net: eqx.Module,
     data_loader: DataLoader,
     unroll_length: int = 60,
 ) -> Solution:
-    "Test for obtained solution."
+    """Test trained filter on data.
+
+    Args:
+        train_or_test: Path to test data
+        filter: Filter object
+        net: Trained neural network
+        data_loader: Data loader instance
+        unroll_length: Number of time steps
+
+    Returns:
+        Solution object with results
+    """
     tt, u0, uu_ref, yy = data_loader.load_test(f"{train_or_test}", unroll_length)
     uu_base = filter.model.solve(u0, tt)
+    # warm up
+    filter.unroll(net, u0, yy[:1])
+    tic = time.time()
     uu_f, uu_a = filter.unroll(net, u0, yy)
+    toc = time.time()
+    print(f"elapsed time: {toc - tic:.3e}s, {unroll_length / (toc - tic):.2f}it/s.")
     uu = Solution(tt, uu_ref, uu_base, uu_f, uu_a, yy)
     return uu
 
 
 def visualize(
     uu: Solution,
-    loss_traj: list,
+    loss_traj: Union[list, np.ndarray],
     fname: str = "base",
 ) -> None:
-    "Visualization to assess the quality of solution."
+    """Visualize solution quality and learning curve.
+
+    Args:
+        uu: Solution object with reference and predicted trajectories
+        loss_traj: Training loss trajectory
+        fname: Output filename for figure
+    """
     plt.cla()
     _, (axs0, axs1) = plt.subplots(ncols=3, nrows=2, figsize=(12, 8))
     plt.suptitle(fname)
@@ -93,24 +122,40 @@ def visualize(
 
 
 class Optimization:
-    def __init__(self, lr0: float = 1e-3, algorithm=optax.lion, epoch: int = int(2e2)):
+    """Training optimization wrapper.
+
+    Attributes:
+        epoch: Number of training epochs
+        algorithm: Optax optimizer
+    """
+
+    def __init__(
+        self,
+        lr0: float = 1e-3,
+        algorithm: type = optax.lion,
+        epoch: int = int(2e2),
+    ) -> None:
         lr = optax.cosine_decay_schedule(lr0, epoch)
         self.epoch = epoch
         self.algorithm = algorithm(lr)
 
-    def solve(self, fname: str, filter: Filter, net, data):
-        """
-        Loops for iterative optimization.
+    def solve(
+        self,
+        fname: str,
+        filter: Filter,
+        net: eqx.Module,
+        data: tuple,
+    ) -> tuple[eqx.Module, np.ndarray]:
+        """Run optimization loop.
 
-        **args**
-        - fname: file name to serialize solution
-        - model: Lorenz96? Kursiv? Kolmogorov Flow?
-        - net: initial guess of the solution
-        - data: inputs for optimization objective.
+        Args:
+            fname: File name to serialize solution
+            filter: Filter object with compute_loss method
+            net: Initial neural network parameters
+            data: Training data tuple
 
-        **returns**
-        - solution
-        - loss trajectory
+        Returns:
+            Tuple of (optimized network, loss trajectory)
         """
         solver = jaxopt.OptaxSolver(filter.compute_loss, self.algorithm)
 
@@ -123,15 +168,24 @@ class Optimization:
         return net, loss_traj
 
 
-def _solve(solver_step, net, state, *args, maxiter: int = 200):
-    """
-    Iterative minimization.
+def _solve(
+    solver_step: Callable,
+    net: eqx.Module,
+    state,
+    *args,
+    maxiter: int = 200,
+):
+    """Iterative minimization loop.
 
-    **args**
-        - solver_step: one step of the optimizer
-        - net: initial guess for the solution
-        - state: state of optimizer (e.g., momentum, past gradients, ...)
-        - *args: inputs for optimization objective.
+    Args:
+        solver_step: One step of the optimizer
+        net: Initial neural network parameters
+        state: Optimizer state (momentum, past gradients, etc.)
+        *args: Inputs for optimization objective
+        maxiter: Maximum number of iterations
+
+    Returns:
+        Tuple of (optimized network, final state, loss trajectory)
     """
     solver_step = jax.jit(solver_step)
     loss_traj = []
@@ -149,3 +203,16 @@ def _solve(solver_step, net, state, *args, maxiter: int = 200):
 
     print(f"Done! min_loss: {min_loss:.3e}, final_loss: {state.value:.3e}")
     return opt_net, state, np.stack(loss_traj)
+
+
+def print_device_info() -> None:
+    """Print JAX device and backend information."""
+    devices = jax.devices()
+    for i, device in enumerate(devices):
+        if device.platform == "gpu":
+            print(f"GPU Device {i}: {device.device_kind}")
+        else:
+            print(f"Device {i} is not a GPU: {device.device_kind}")
+
+    print(f"JAX is using the default backend: {jax.default_backend()}")
+    print(f"Precision: {jax.numpy.zeros(()).dtype}")

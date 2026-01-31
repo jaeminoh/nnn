@@ -97,7 +97,24 @@ class DataLoader:
             yy = yy[:max_ens_size]
         return u0, uu_ref, yy
 
-    def load_test(self, fname: str, unroll_length: int, seed: int = 1):
+    def load_test(
+        self, fname: str, unroll_length: int, seed: int = 1
+    ) -> tuple[
+        Float[np.ndarray, " Nt"],
+        Float[np.ndarray, " *Nx"],
+        Float[np.ndarray, " Nt-1 *Nx"],
+        Float[np.ndarray, " Nt-1 *No"],
+    ]:
+        """Load test data.
+
+        Args:
+            fname: Path to data file (without .npz extension)
+            unroll_length: Number of time steps to load
+            seed: Random seed for noise
+
+        Returns:
+            Tuple of (time points, initial condition, reference states, observations)
+        """
         np.random.seed(seed)
         d = np.load(f"{fname}.npz")
         tt = d["tt"][: unroll_length + 1]
@@ -109,5 +126,16 @@ class DataLoader:
         return tt, u0, uu, yy
 
 
-def _add_noise(target: ArrayLike, noise_level: float = 0.364):
+def _add_noise(
+    target: Float[ArrayLike, "..."], noise_level: float = 0.364
+) -> Float[np.ndarray, "..."]:
+    """Add Gaussian noise to array.
+
+    Args:
+        target: Array to add noise to
+        noise_level: Standard deviation of noise
+
+    Returns:
+        Noisy array
+    """
     return target + noise_level * np.random.randn(*target.shape)

@@ -1,15 +1,18 @@
 import jax
 import jax.numpy as jnp
+from jaxtyping import Float, ArrayLike, Array, Key
+
+from ._cores import DynamicalCore
 
 
 class EnsembleTransformKalmanFilter:
     def __init__(
         self,
-        model,
-        observation_operator,
-        noise_level,
+        model: DynamicalCore,
+        observation_operator: Float[Array, " No Nx"],
+        noise_level: float,
         inflation: float = 1.0,
-        localization: jnp.ndarray = 1,
+        localization: Float[Array, "Nx Nx"] | float = 1,
     ):
         self.model = model
         self.H = observation_operator
@@ -17,7 +20,9 @@ class EnsembleTransformKalmanFilter:
         self.inflation = inflation
         self.localization = localization
 
-    def analysis(self, us, y, key):
+    def analysis(
+        self, us: Float[Array, "Ne Nx"], y: Float[Array, " No"], key: Key
+    ) -> Float[Array, "Ne Nx"]:
         ensemble_size = us.shape[0]
 
         us_prior = jax.vmap(self.model)(us) + jax.random.normal(key, us.shape) * 0.3
@@ -45,11 +50,11 @@ class EnsembleTransformKalmanFilter:
         return us_post
 
 
-def gaspari_cohn(r):
-    def f1(r):
+def gaspari_cohn(r: float):
+    def f1(r: float):
         return -0.25 * r**5 + 0.5 * r**4 + 0.625 * r**3 - 5 / 3 * r**2 + 1
 
-    def f2(r):
+    def f2(r: float):
         return (
             1 / 12 * r**5
             - 0.5 * r**4
@@ -65,12 +70,26 @@ def gaspari_cohn(r):
     return y
 
 
-def periodic_distance(x1, x2, period):
+def periodic_distance(x1: float, x2: float, period: float) -> float:
     diff = jnp.abs(x1 - x2)
     return jnp.minimum(diff, period - diff)
 
 
-def localization(mesh, periods, halfwidth: float):
+def localization(
+    mesh: Float[ArrayLike, " dim"],
+    periods: float,
+    halfwidth: float,
+) -> Float[Array, "dim dim"]:
+    """Compute 1D localization matrix using Gaspari-Cohn function.
+
+    Args:
+        mesh: Spatial mesh points
+        periods: Domain period
+        halfwidth: Localization half-width
+
+    Returns:
+        Localization matrix
+    """
     x_mesh = mesh
     period = periods
     dx = periodic_distance(x_mesh[:, None], x_mesh[None, :], period)
@@ -79,7 +98,21 @@ def localization(mesh, periods, halfwidth: float):
     return L
 
 
-def localization_2d(mesh, periods, halfwidth: float):
+def localization_2d(
+    mesh: tuple[Float[ArrayLike, "..."], Float[ArrayLike, "..."]],
+    periods: tuple[float, float],
+    halfwidth: float,
+) -> Float[Array, "dim dim"]:
+    """Compute 2D localization matrix using Gaspari-Cohn function.
+
+    Args:
+        mesh: Tuple of (x_mesh, y_mesh) spatial coordinates
+        periods: Tuple of (x_period, y_period) domain periods
+        halfwidth: Localization half-width
+
+    Returns:
+        Localization matrix
+    """
     x_mesh, y_mesh = mesh
     x_period, y_period = periods
     dx = periodic_distance(x_mesh.reshape(-1, 1), x_mesh.reshape(1, -1), x_period)

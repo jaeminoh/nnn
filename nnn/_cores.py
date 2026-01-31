@@ -3,11 +3,18 @@ import jax.numpy as jnp
 import numpy as np
 import equinox as eqx
 from beartype import beartype
-from jaxtyping import ArrayLike, Float, jaxtyped
+from jaxtyping import ArrayLike, Float, jaxtyped, Array
+from typing import Union
 
 
 class DynamicalCore:
-    "Numerical implementation of a physical model"
+    """Numerical implementation of a physical model.
+
+    Attributes:
+        Nx: Number of spatial grid points
+        dt: Time step size
+        inner_steps: Number of substeps between observations
+    """
 
     def __init__(
         self,
@@ -15,31 +22,55 @@ class DynamicalCore:
         Nx: int,
         dt: float,
         inner_steps: int,
-    ):
+    ) -> None:
         self.Nx = Nx
         self.dt = dt
         self.inner_steps = inner_steps
         self._step = jax.jit(self._step)  # compile
 
-    def __call__(self):
+    def __call__(self, u: Float[ArrayLike, "..."]):
+        """Compute time derivative."""
         raise NotImplementedError
 
-    def _step(self):
+    def _step(self, u0: Float[ArrayLike, "..."]):
+        """Single time step."""
         raise NotImplementedError
 
-    def observe(self):
+    def observe(self, u: Float[ArrayLike, "..."]):
+        """Apply observation operator."""
         raise NotImplementedError
 
-    def forecast(self, u0):
-        "Repeated application of the `_step` for `self.inner_steps` times."
+    def forecast(self, u0: Float[ArrayLike, "*Nx"]) -> Float[Array, "*Nx"]:
+        """Repeated application of the `_step` for `self.inner_steps` times.
+
+        Args:
+            u0: Initial state
+
+        Returns:
+            Forecast state after inner_steps
+        """
+
         def scan_fn(u, _):
             u_next = self._step(u)
             return u_next, None
+
         u0, _ = jax.lax.scan(scan_fn, u0, None, length=self.inner_steps)
         return u0
 
-    def solve(self, u0, tt):
-        "Solve initial value problem following the time discretization `tt`."
+    def solve(
+        self,
+        u0: Float[ArrayLike, " *Nx"],
+        tt: Float[ArrayLike, " Nt"],
+    ):
+        """Solve initial value problem following the time discretization `tt`.
+
+        Args:
+            u0: Initial condition
+            tt: Time points
+
+        Returns:
+            Solution trajectory at times tt[1:]
+        """
         ulist = [u0]
         for _ in tt[1:] - tt[:-1]:
             ulist.append(self.forecast(ulist[-1]))
@@ -56,34 +87,70 @@ class NudgingTerm(eqx.Module):
 
 class Filter:
     """
-    This class defines how to combine
+    This class defines how to combine:
     1) Dynamical Core
     2) Observation Operator
     3) Nudging term
     to produce analyses.
     Also this class defines loss function to train the nudging term.
+
+    Attributes:
+        model: Dynamical model
+        observe: Observation operator
+        mean: Normalization mean
+        std: Normalization standard deviation
     """
 
     def __init__(
         self,
         model: DynamicalCore,
         observe: ObservationOperator,
-        mean: ArrayLike | float = 0.0,
-        std: ArrayLike | float = 1.0,
-    ):
+        mean: Union[ArrayLike, float] = 0.0,
+        std: Union[ArrayLike, float] = 1.0,
+    ) -> None:
         self.model = model
         self.observe = observe
         self.mean = mean
         self.std = std
 
-    def analysis(self, net, u_f, y):
+    def analysis(
+        self,
+        net: NudgingTerm,
+        u_f: Float[ArrayLike, " *Nx"],
+        y: Float[ArrayLike, " *No"],
+    ) -> Float[Array, " *Nx"]:
+        """Compute analysis from forecast and observation.
+
+        Args:
+            net: Nudging network
+            u_f: Forecast state
+            y: Observation
+
+        Returns:
+            Analysis state
+        """
         b_in = (u_f - self.mean) / self.std
         return (
             u_f
             + net(b_in, y - self.observe(u_f)) * self.model.dt * self.model.inner_steps
         )
 
-    def _scan_fn(self, net: NudgingTerm, u0, y):
+    def _scan_fn(
+        self,
+        net: NudgingTerm,
+        u0: Float[ArrayLike, " *Nx"],
+        y: Float[ArrayLike, " *No"],
+    ) -> tuple[Float[Array, " *Nx"], Float[Array, " 2 *Nx"]]:
+        """Single forecast-analysis cycle for scan.
+
+        Args:
+            net: Nudging network
+            u0: Current state
+            y: Observation
+
+        Returns:
+            Analysis state and stacked [forecast, analysis]
+        """
         u_f = self.model.forecast(u0)
         u_a = self.analysis(net, u_f, y)
         return u_a, jnp.stack([u_f, u_a])
@@ -92,7 +159,7 @@ class Filter:
     def unroll(
         self,
         net: NudgingTerm,
-        u0: Float[ArrayLike, "*Nx"],
+        u0: Float[ArrayLike, " *Nx"],
         yy: Float[ArrayLike, " Nt *No"],
     ) -> tuple[Float[ArrayLike, " Nt *Nx"], Float[ArrayLike, " Nt *Nx"]]:
         """
@@ -111,7 +178,7 @@ class Filter:
         u0: Float[ArrayLike, " *Nx"],
         uu: Float[ArrayLike, " Nt ..."],
         yy: Float[ArrayLike, " Nt ..."],
-    ) -> tuple[Float[ArrayLike, "..."], Float[ArrayLike, " Nt-1 ..."]]:
+    ):
         u_f, u_a = self.unroll(net, u0, yy)
         j0 = u_a[0] - uu[0]
         j1 = u_f[1:] - uu[1:]

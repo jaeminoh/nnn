@@ -1,17 +1,19 @@
-import equinox as eqx
 import jax
+import jax.random as jr
 import matplotlib.pyplot as plt
 import numpy as np
-import optax
 import seaborn as sns
 import xarray as xr
+from tqdm import trange
 
 from make_data import KolmogorovFlow
-from nnn import Filter
-from nnn.nudgings import NNNTerm, LinearTerm
 from nnn.observation import UniformSubsample
-from nnn.utils import DataLoader, Optimization, test_on, rmse
-from nnn.enkf import EnsembleKalmanFilter
+from nnn.utils import rmse, print_device_info
+from nnn.experiment import run_nudging_experiment
+import nnn
+
+
+print_device_info()
 
 
 def nudging(
@@ -24,104 +26,69 @@ def nudging(
     include_training: bool = True,
     unroll_length: int = 10,
     inner_steps: int = 10,
+    max_num_samples: int = 200,
 ):
-    path = "data/KolmogorovFlow"
-    fname = f"{path}/{filter_type}_Noise{noise_level}Obs{sensor_every}Rank{rank}"
-    print(f"""
-=============================
-          Configurations:
-          filter_type: {filter_type}
-          inner_steps: {inner_steps}
-          noise_level: {noise_level}
-          sensor_every: {sensor_every}
-          rank: {rank}
-          lr0: {lr0}
-          epoch: {epoch}
-          include_training: {include_training}
-          unroll_length: {unroll_length}
-          """)
-
+    """Run neural network nudging experiment for Kolmogorov Flow."""
     model = KolmogorovFlow(inner_steps=inner_steps)
-
-    if filter_type == "nonlinear":
-        net = NNNTerm(
-            num_spatial_dims=2,
-            Nx=64,
-            stride=sensor_every,
-            num_channels=rank,
-        )
-
-    elif filter_type == "linear":
-        net = LinearTerm(
-            d_in=2,
-            Nx=64,
-            sensor_every=sensor_every,
-        )
-
     observe = UniformSubsample(num_spatial_dims=2, sensor_every=sensor_every)
-    filter = Filter(model=model, observe=observe)
-    data_loader = DataLoader(path, observe, noise_level=noise_level)
 
-    if include_training:
-        opt = Optimization(lr0=lr0, algorithm=optax.adam, epoch=epoch)
-        train_data = data_loader.load_train(unroll_length=10, max_ens_size=200)
-        net, _ = opt.solve(fname, filter, net, train_data)
-    else:
-        net = eqx.tree_deserialise_leaves(f"{fname}.eqx", net)
-        # loss_traj = np.ones((epoch // 100,))
-
-    uu = test_on(
-        f"{path}/test", filter, net, data_loader=data_loader, unroll_length=5000
+    results = run_nudging_experiment(
+        model=model,
+        observe=observe,
+        data_path="data/KolmogorovFlow",
+        Nx=64,
+        filter_type=filter_type,
+        noise_level=noise_level,
+        sensor_every=sensor_every,
+        rank=rank,
+        lr0=lr0,
+        epoch=epoch,
+        include_training=include_training,
+        unroll_length=unroll_length,
+        test_unroll_length=5000,
+        num_spatial_dims=2,
+        max_num_samples=max_num_samples,
+        config_extras={"inner_steps": inner_steps},
     )
-    uu.save(fname + "_test")
 
-    print(f"""
-          RMSE:  {rmse(uu.forecast, uu.reference)}
-          nRMSE: {rmse(uu.forecast, uu.reference, normalize=True)}
-=============================""")
+    # Create 2D visualizations
+    uu = results["test"]
+    plot_2d_fields(uu, filter_type, noise_level, sensor_every, rank)
 
-    # transform the trajectory into real-space and wrap in xarray for plotting
+    return results
+
+
+def plot_2d_fields(uu, filter_type, noise_level, sensor_every, rank):
+    """Create 2D field visualizations for Kolmogorov Flow."""
     tt = uu.tt[1:]
-    spatial_coord = np.arange(64) * 2 * np.pi / 64  # same for x and y
-    # No = 64 // sensor_every
-    # obs_coord = np.arange(No) * 2 * np.pi / No
+    spatial_coord = np.arange(64) * 2 * np.pi / 64
     coords = {"time": tt[999::1000], "x": spatial_coord, "y": spatial_coord}
-    # obs_coords = {"time": tt[999::1000], "x": obs_coord, "y": obs_coord}
 
-    def plotting(uu, type: str, coords=coords):
-        if type == "baseline":
-            d = uu.baseline
-        elif type == "observation":
-            d = uu.observation
-        elif type == "forecast":
-            d = uu.forecast
-        elif type == "reference":
-            d = uu.reference
-        elif type == "base_vs_ref":
-            d = uu.baseline - uu.reference
-        elif type == "obs_vs_ref":
-            d = uu.observation - jax.vmap(model.observe)(uu.reference)
-        elif type == "forecast_vs_ref":
-            d = uu.forecast - uu.reference
-        data = xr.DataArray(d[999::1000], dims=["time", "x", "y"], coords=coords)
-        data.plot.imshow(col="time", col_wrap=5, cmap=sns.cm.icefire, robust=True)
-        plt.savefig(f"{fname}_{type}.pdf")
+    def create_xarray(data, type_name, coords=coords):
+        """Transform trajectory into xarray DataArray."""
+        return xr.DataArray(
+            data[999::1000],
+            coords=coords,
+            dims=["time", "x", "y"],
+            name=type_name,
+        )
 
-    """
-    for t, c in zip(
-        [
-            "baseline",
-            "observation",
-            "forecast",
-            "reference",
-            "base_vs_ref",
-            "obs_vs_ref",
-            "forecast_vs_ref",
-        ],
-        [coords, obs_coords, coords, coords, coords, obs_coords, coords],
-    ):
-        plotting(t, coords=c)
-    """
+    baseline_da = create_xarray(uu.baseline, "baseline")
+    forecast_da = create_xarray(uu.forecast, "forecast")
+
+    # Plot snapshots
+    fig, axes = plt.subplots(2, 4, figsize=(16, 8))
+    for i, t_idx in enumerate(range(4)):
+        baseline_da.isel(time=t_idx).plot(ax=axes[0, i], cmap=sns.cm.icefire)
+        axes[0, i].set_title(f"Baseline t={tt[999::1000][t_idx]:.1f}")
+
+        forecast_da.isel(time=t_idx).plot(ax=axes[1, i], cmap=sns.cm.icefire)
+        axes[1, i].set_title(f"Forecast t={tt[999::1000][t_idx]:.1f}")
+
+    plt.tight_layout()
+    fname = f"data/KolmogorovFlow/{filter_type}_Noise{noise_level}Obs{sensor_every}Rank{rank}"
+    plt.savefig(f"{fname}_2d.pdf", dpi=300)
+    plt.close()
 
 
 def enkf(
@@ -150,8 +117,8 @@ def enkf(
     def fx(u, dt):
         return model.forecast(u.reshape(u0.shape)).ravel()
 
-    enkf = EnsembleKalmanFilter(
-        x=u0,
+    enkf = nnn.EnsembleKalmanFilter(
+        x=u0.ravel(),
         P=P,
         dim_z=ys[0].size,
         dt=model.dt * model.inner_steps,
@@ -161,10 +128,80 @@ def enkf(
     )
 
     analyses = []
-    for u, y in zip(us, ys):
-        enkf.update(y, noise_level**2)
+    pbar = trange(len(ys))
+    for it in pbar:
+        enkf.update(ys[it].ravel(), noise_level**2)
         analyses.append(enkf.x_post)
         enkf.predict()
+
+    analyses = np.stack(analyses).squeeze().reshape(us.shape)
+    print(f"""
+          RMSE:  {rmse(analyses, us)}
+          nRMSE: {rmse(analyses, us, normalize=True)}
+          =============================""")
+
+
+def etkf(
+    noise_level: float,
+    sensor_every: int = 1,
+    num_ensembles: int = 20,
+    inner_steps: int = 10,
+    inflation: float = 1.0,
+    halfwidth: int | None = None,
+    seed: int = 22,
+):
+    print(f"""
+          ==============================
+          Configurations:
+          noise_level: {noise_level}
+          sensor_every: {sensor_every}
+          num_ensembles: {num_ensembles}
+          """)
+    model = KolmogorovFlow(inner_steps=inner_steps)
+    observation_operator = UniformSubsample(
+        num_spatial_dims=2, sensor_every=sensor_every
+    )
+
+    us = np.load("data/KolmogorovFlow/test.npz")["sol"]
+    ys = jax.vmap(observation_operator)(us)
+    ys += np.random.standard_normal(ys.shape) * noise_level
+    u0 = us[0, :]
+    u0 += np.random.standard_normal(u0.shape) * noise_level
+
+    key, subkey = jr.split(jr.key(seed))
+
+    if halfwidth is None:
+        L = 1
+    else:
+        mesh = np.meshgrid(
+            np.linspace(0, 2 * np.pi, 64, endpoint=False),
+            np.linspace(0, 2 * np.pi, 64, endpoint=False),
+            indexing="ij",
+        )
+        L = nnn.localization_2d(mesh, [2 * np.pi, 2 * np.pi], halfwidth=halfwidth)
+
+    def forecast(u_flat):
+        return model.forecast(u_flat.reshape(u0.shape)).ravel()
+
+    etkf = nnn.EnsembleTransformKalmanFilter(
+        forecast, observation_operator.get_matrix(u0), noise_level, inflation, L
+    )
+    _us = u0 + jr.normal(subkey, (num_ensembles,) + u0.shape)
+    _us = _us.reshape((num_ensembles, -1))
+
+    analysis = jax.jit(etkf.analysis)
+    _ = analysis(_us, ys[0].ravel(), subkey)  # warm-up jitting
+
+    analyses = []
+    pbar = trange(len(ys))
+    for it in pbar:
+        key, subkey = jr.split(key)
+        _us = analysis(_us, ys[it].ravel(), subkey)
+        analyses.append(_us.mean(0).reshape(u0.shape))
+        if it % 100 == 0:
+            if np.isnan(_us).sum() > 0:
+                print("NaN detected in ensembles!")
+                break
 
     analyses = np.stack(analyses).squeeze()
     print(f"""
@@ -176,4 +213,4 @@ def enkf(
 if __name__ == "__main__":
     import fire
 
-    fire.Fire({"enkf": enkf, "nudging": nudging})
+    fire.Fire({"enkf": enkf, "etkf": etkf, "nnn": nudging})
