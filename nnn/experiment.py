@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 
 import nnn
 from nnn.nudgings import NNNTerm, LinearTerm
-from nnn.utils import DataLoader, Optimization, test_on, visualize, rmse
+from nnn.utils import DataLoader, Optimization, test_on, rmse
 
 
 def run_nudging_experiment(
@@ -114,14 +114,14 @@ def run_nudging_experiment(
         loss_traj = np.ones((epoch // 100,))
 
     # Test on training set
-    uu_train = test_on(
-        f"{data_path}/train",
-        filter,
-        net,
-        data_loader=data_loader,
-        unroll_length=test_unroll_length,
-    )
-    visualize(uu_train, loss_traj, fname=fname + "_train")
+    # uu_train = test_on(
+    #     f"{data_path}/train",
+    #     filter,
+    #     net,
+    #     data_loader=data_loader,
+    #     unroll_length=test_unroll_length,
+    # )
+    # visualize(uu_train, loss_traj, fname=fname + "_train")
 
     # Test on test set
     uu_test = test_on(
@@ -132,9 +132,9 @@ def run_nudging_experiment(
         unroll_length=test_unroll_length,
     )
     uu_test.save(fname + "_test")
-    visualize(uu_test, loss_traj, fname=fname + "_test")
+    # visualize(uu_test, loss_traj, fname=fname + "_test")
 
-    results = {"train": uu_train, "test": uu_test, "loss_traj": loss_traj}
+    results = {"test": uu_test, "loss_traj": loss_traj}
 
     # Additional tests if specified
     if additional_tests:
@@ -147,13 +147,13 @@ def run_nudging_experiment(
                 unroll_length=length,
             )
             uu.save(f"{fname}_{suffix}")
-            visualize(uu, loss_traj, fname=f"{fname}_{suffix}")
+            # visualize(uu, loss_traj, fname=f"{fname}_{suffix}")
             results[suffix] = uu
 
     # Print final metrics
     print("\nFinal Results:")
-    print(f"  RMSE:  {rmse(uu_test.forecast, uu_test.reference):.6f}")
-    print(f"  nRMSE: {rmse(uu_test.forecast, uu_test.reference, normalize=True):.6f}")
+    print(f"  RMSE:  {rmse(uu_test.forecast, uu_test.reference):.2e}")
+    print(f"  nRMSE: {rmse(uu_test.forecast, uu_test.reference, normalize=True):.2e}")
     print("=" * 50)
 
     return results

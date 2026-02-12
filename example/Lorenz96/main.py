@@ -6,7 +6,7 @@ import jax.random as jr
 import nnn
 from nnn.equations import Lorenz96
 from nnn.observation import UniformSubsample
-from nnn.utils import rmse, print_device_info
+from nnn.utils import rmse, print_device_info, DataLoader
 from nnn.experiment import run_nudging_experiment, plot_error_comparison
 
 
@@ -22,7 +22,7 @@ def nudging(
     rank: int = 20,
     lr0: float = 1e-3,
     epoch: int = 300,
-    include_training: bool = True,
+    include_training: bool = False,
     test_unroll_length: int = 400,
     unroll_length: int = 5,
 ):
@@ -62,6 +62,7 @@ def enkf(
     noise_level: float,
     sensor_every: int = 1,
     num_ensembles: int = 20,
+    test_unroll_length: int = 400,
 ):
     print(f"""
           ==============================
@@ -77,11 +78,9 @@ def enkf(
         num_spatial_dims=1, sensor_every=sensor_every
     )
 
-    us = np.load("data/Lorenz96/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0, :]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
+    _, u0, us, ys = DataLoader(
+        "data/Lorenz96", observation_operator, noise_level=noise_level
+    ).load_test("data/Lorenz96/test", test_unroll_length)
     P = np.eye(len(u0))
 
     @jax.jit
@@ -117,6 +116,7 @@ def enkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez("data/Lorenz96/enkf.npz", uu_a=analyses, uu=us)
 
 
 def etkf(
@@ -128,6 +128,7 @@ def etkf(
     inflation: float = 1.0,
     halfwidth: int | None = None,
     seed: int = 29,
+    test_unroll_length: int = 400,
 ):
     print(f"""
           ==============================
@@ -143,11 +144,9 @@ def etkf(
         num_spatial_dims=1, sensor_every=sensor_every
     )
 
-    us = np.load("data/Lorenz96/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0, :]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
+    _, u0, us, ys = DataLoader(
+        "data/Lorenz96", observation_operator, noise_level=noise_level
+    ).load_test("data/Lorenz96/test", test_unroll_length)
     key, subkey = jr.split(jr.key(seed))
 
     if halfwidth is None:
@@ -158,6 +157,7 @@ def etkf(
     etkf = nnn.EnsembleTransformKalmanFilter(
         model.forecast, observation_operator.get_matrix(u0), noise_level, inflation, L
     )
+
     _us = u0 + jax.random.normal(subkey, (num_ensembles, Nx))
     analysis = jax.jit(etkf.analysis)
     # warmup
@@ -178,6 +178,7 @@ def etkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez("data/Lorenz96/etkf.npz", uu_a=analyses, uu=us)
 
 
 if __name__ == "__main__":

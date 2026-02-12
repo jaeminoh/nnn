@@ -8,7 +8,7 @@ from tqdm import trange
 
 from make_data import KolmogorovFlow
 from nnn.observation import UniformSubsample
-from nnn.utils import rmse, print_device_info
+from nnn.utils import rmse, print_device_info, DataLoader
 from nnn.experiment import run_nudging_experiment
 import nnn
 
@@ -45,15 +45,15 @@ def nudging(
         epoch=epoch,
         include_training=include_training,
         unroll_length=unroll_length,
-        test_unroll_length=5000,
+        test_unroll_length=1000,
         num_spatial_dims=2,
         max_num_samples=max_num_samples,
         config_extras={"inner_steps": inner_steps},
     )
 
     # Create 2D visualizations
-    uu = results["test"]
-    plot_2d_fields(uu, filter_type, noise_level, sensor_every, rank)
+    # uu = results["test"]
+    # plot_2d_fields(uu, filter_type, noise_level, sensor_every, rank)
 
     return results
 
@@ -96,18 +96,17 @@ def enkf(
     sensor_every: int = 1,
     num_ensembles: int = 20,
     inner_steps: int = 10,
+    test_unroll_length: int = 1000,
 ):
     model = KolmogorovFlow(inner_steps=inner_steps)
     observation_operator = UniformSubsample(
         num_spatial_dims=2, sensor_every=sensor_every
     )
 
-    us = np.load("data/KolmogorovFlow/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
-    P = np.eye(u0.size) * 100
+    _, u0, us, ys = DataLoader(
+        "data/KolmogorovFlow", observation_operator, noise_level=noise_level
+    ).load_test("data/KolmogorovFlow/test", test_unroll_length)
+    P = np.eye(u0.size)
 
     @jax.jit
     def hx(u):
@@ -139,6 +138,7 @@ def enkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez("data/kolmogorov_enkf.npz", uu_a=analyses, uu=us)
 
 
 def etkf(
@@ -149,6 +149,7 @@ def etkf(
     inflation: float = 1.0,
     halfwidth: int | None = None,
     seed: int = 22,
+    test_unroll_length: int = 1000,
 ):
     print(f"""
           ==============================
@@ -162,12 +163,9 @@ def etkf(
         num_spatial_dims=2, sensor_every=sensor_every
     )
 
-    us = np.load("data/KolmogorovFlow/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0, :]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
-
+    _, u0, us, ys = DataLoader(
+        "data/KolmogorovFlow", observation_operator, noise_level=noise_level
+    ).load_test("data/KolmogorovFlow/test", test_unroll_length)
     key, subkey = jr.split(jr.key(seed))
 
     if halfwidth is None:
@@ -208,6 +206,7 @@ def etkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez(f"data/kolmogorov_etkf_{num_ensembles}.npz", uu_a=analyses, uu=us)
 
 
 if __name__ == "__main__":

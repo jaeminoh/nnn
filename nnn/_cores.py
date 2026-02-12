@@ -112,6 +112,7 @@ class Filter:
         self.observe = observe
         self.mean = mean
         self.std = std
+        self.unroll = jax.jit(self._unroll)  # compile
 
     def analysis(
         self,
@@ -156,7 +157,7 @@ class Filter:
         return u_a, jnp.stack([u_f, u_a])
 
     @jaxtyped(typechecker=beartype)
-    def unroll(
+    def _unroll(
         self,
         net: NudgingTerm,
         u0: Float[ArrayLike, " *Nx"],

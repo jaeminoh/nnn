@@ -6,7 +6,7 @@ from tqdm import trange
 import nnn
 from nnn.equations import Kursiv
 from nnn.observation import UniformSubsample
-from nnn.utils import rmse, print_device_info
+from nnn.utils import rmse, print_device_info, DataLoader
 from nnn.experiment import run_nudging_experiment
 
 
@@ -29,12 +29,6 @@ def nudging(
     model = Kursiv(method=method, inner_steps=inner_steps)
     observe = UniformSubsample(1, sensor_every=sensor_every)
 
-    # Run with multiple test lengths
-    additional_tests = [
-        ("test1", 1000),
-        ("test2", 5000),
-    ]
-
     results = run_nudging_experiment(
         model=model,
         observe=observe,
@@ -48,9 +42,8 @@ def nudging(
         epoch=epoch,
         include_training=include_training,
         unroll_length=unroll_length,
-        test_unroll_length=1000,
+        test_unroll_length=5000,
         num_spatial_dims=1,
-        additional_tests=additional_tests,
         config_extras={"method": method, "inner_steps": inner_steps},
     )
 
@@ -63,6 +56,7 @@ def enkf(
     num_ensembles: int = 20,
     inner_steps: int = 10,
     method: str = "etdrk4",
+    test_unroll_length: int = 5000,
 ):
     print(f"""
           ==============================
@@ -76,11 +70,9 @@ def enkf(
         num_spatial_dims=1, sensor_every=sensor_every
     )
 
-    us = np.load("data/kursiv/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0, :]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
+    _, u0, us, ys = DataLoader(
+        "data/kursiv", observation_operator, noise_level=noise_level
+    ).load_test("data/kursiv/test", test_unroll_length)
     P = np.eye(len(u0)) * 100
 
     @jax.jit
@@ -113,6 +105,7 @@ def enkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez("data/kursiv/kursiv_enkf.npz", uu_a=analyses, uu=us)
 
 
 def etkf(
@@ -124,6 +117,7 @@ def etkf(
     inflation: float = 1.0,
     halfwidth: int | None = None,
     seed: int = 22,
+    test_unroll_length: int = 5000,
 ):
     print(f"""
           ==============================
@@ -137,12 +131,9 @@ def etkf(
         num_spatial_dims=1, sensor_every=sensor_every
     )
 
-    us = np.load("data/kursiv/test.npz")["sol"]
-    ys = jax.vmap(observation_operator)(us)
-    ys += np.random.standard_normal(ys.shape) * noise_level
-    u0 = us[0, :]
-    u0 += np.random.standard_normal(u0.shape) * noise_level
-
+    _, u0, us, ys = DataLoader(
+        "data/kursiv", observation_operator, noise_level=noise_level
+    ).load_test("data/kursiv/test", test_unroll_length)
     key, subkey = jr.split(jr.key(seed))
 
     if halfwidth is None:
@@ -174,6 +165,7 @@ def etkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
+    np.savez("data/kursiv/kursiv_etkf.npz", uu_a=analyses, uu=us)
 
 
 if __name__ == "__main__":
