@@ -50,7 +50,7 @@ class DataLoader:
 
     @jaxtyped(typechecker=typechecker)
     def load_train(
-        self, unroll_length: int = 50, seed: int = 0, max_ens_size=None
+        self, unroll_length: int = 50, seed: int = 0, max_num_samples: int | None = None
     ) -> tuple[
         Float[ArrayLike, " ens *Nx"],
         Float[ArrayLike, " ens {unroll_length} *Nx"],
@@ -67,7 +67,7 @@ class DataLoader:
         """
         np.random.seed(seed)
         d = np.load(f"{self.path}/train.npz")
-        # tt = d["tt"]
+        tt = d["tt"]
         uu = d["sol"]
         del d
 
@@ -77,11 +77,13 @@ class DataLoader:
         N_traj = (Nt - 1) // unroll_length
 
         u0 = np.zeros([N_traj] + Nx)
+        _t = np.zeros([N_traj] + [unroll_length + 1])
         uu_ref = np.zeros([N_traj] + [unroll_length] + Nx)
 
         for i in range(N_traj):
             _start = unroll_length * i
             u0[i] = uu[_start]
+            _t[i] = tt[_start : _start + unroll_length + 1]
             uu_ref[i] = uu[_start + 1 : _start + unroll_length + 1]
 
         assert np.allclose(u0[1:], uu_ref[:-1, -1]), "index error!"
@@ -91,10 +93,13 @@ class DataLoader:
             jax.vmap(jax.vmap(self.observe))(uu_ref), noise_level=self.noise_level
         )
 
-        if max_ens_size:
-            u0 = u0[:max_ens_size]
-            uu_ref = uu_ref[:max_ens_size]
-            yy = yy[:max_ens_size]
+        if max_num_samples is not None:
+            u0 = u0[:max_num_samples]
+            uu_ref = uu_ref[:max_num_samples]
+            yy = yy[:max_num_samples]
+            _t = _t[:max_num_samples]
+        print(f"Train time interval: {[_t.min(), _t.max()]}, dt: {tt[1] - tt[0]}")
+        del _t, tt
         return u0, uu_ref, yy
 
     def load_test(
@@ -123,6 +128,7 @@ class DataLoader:
         u0 = _add_noise(uu[0], noise_level=self.noise_level)
         uu = uu[1 : unroll_length + 1]
         yy = _add_noise(jax.vmap(self.observe)(uu), noise_level=self.noise_level)
+        print(f"Test time interval: {[tt.min(), tt.max()]}, dt: {tt[1] - tt[0]}")
         return tt, u0, uu, yy
 
 

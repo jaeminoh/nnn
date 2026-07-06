@@ -1,10 +1,12 @@
+from typing import Union
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import equinox as eqx
 from beartype import beartype
 from jaxtyping import ArrayLike, Float, jaxtyped, Array
-from typing import Union
+from tqdm import trange
 
 
 class DynamicalCore:
@@ -209,3 +211,24 @@ class Filter:
             u0, uu, yy
         )
         return (j0**2).mean() + (j1**2).mean()
+
+    def test(
+        self,
+        net: NudgingTerm,
+        u0: Float[ArrayLike, " *Nx"],
+        yy: Float[ArrayLike, " Nt *No"],
+    ) -> tuple[Float[ArrayLike, " Nt *Nx"], Float[ArrayLike, " Nt *Nx"]]:
+        """Test the filter on a single trajectory."""
+        pbar = trange(yy.shape[0])
+        # warm up
+        scan_fn = jax.jit(lambda u0, y: self._scan_fn(net, u0, y))
+        _, _ = scan_fn(u0, yy[0])
+
+        u_f = []
+        u_a = [u0]
+        for it in pbar:
+            _, out = scan_fn(u_a[-1], yy[it])
+            u_f.append(out[0])
+            u_a.append(out[1])
+
+        return jnp.stack(u_f), jnp.stack(u_a[1:])

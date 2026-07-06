@@ -29,6 +29,7 @@ def run_nudging_experiment(
     additional_tests: Optional[list[tuple[str, int]]] = None,
     max_num_samples: Optional[int] = None,
     config_extras: Optional[dict] = None,
+    save_results: bool = True,
 ) -> dict:
     """Run a complete nudging experiment with training and testing.
 
@@ -106,7 +107,7 @@ def run_nudging_experiment(
         opt = Optimization(lr0=lr0, algorithm=optax.adam, epoch=epoch)
 
         train_data = data_loader.load_train(
-            unroll_length=unroll_length, max_ens_size=max_num_samples
+            unroll_length=unroll_length, max_num_samples=max_num_samples
         )
         net, loss_traj = opt.solve(fname, filter, net, train_data)
     else:
@@ -131,7 +132,8 @@ def run_nudging_experiment(
         data_loader=data_loader,
         unroll_length=test_unroll_length,
     )
-    uu_test.save(fname + "_test")
+    if save_results:
+        uu_test.save(fname + "_test")
     # visualize(uu_test, loss_traj, fname=fname + "_test")
 
     results = {"test": uu_test, "loss_traj": loss_traj}
@@ -146,7 +148,8 @@ def run_nudging_experiment(
                 data_loader=data_loader,
                 unroll_length=length,
             )
-            uu.save(f"{fname}_{suffix}")
+            if save_results:
+                uu.save(f"{fname}_{suffix}")
             # visualize(uu, loss_traj, fname=f"{fname}_{suffix}")
             results[suffix] = uu
 

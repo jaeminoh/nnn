@@ -27,6 +27,8 @@ def nudging(
     unroll_length: int = 10,
     inner_steps: int = 10,
     max_num_samples: int = 200,
+    test_unroll_length: int = 1000,
+    save_results: bool = True,
 ):
     """Run neural network nudging experiment for Kolmogorov Flow."""
     model = KolmogorovFlow(inner_steps=inner_steps)
@@ -45,10 +47,11 @@ def nudging(
         epoch=epoch,
         include_training=include_training,
         unroll_length=unroll_length,
-        test_unroll_length=1000,
+        test_unroll_length=test_unroll_length,
         num_spatial_dims=2,
         max_num_samples=max_num_samples,
         config_extras={"inner_steps": inner_steps},
+        save_results=save_results,
     )
 
     # Create 2D visualizations
@@ -150,6 +153,7 @@ def etkf(
     halfwidth: int | None = None,
     seed: int = 22,
     test_unroll_length: int = 1000,
+    save_results: bool = True,
 ):
     print(f"""
           ==============================
@@ -206,7 +210,8 @@ def etkf(
           RMSE:  {rmse(analyses, us)}
           nRMSE: {rmse(analyses, us, normalize=True)}
           =============================""")
-    np.savez(f"data/kolmogorov_etkf_{num_ensembles}.npz", uu_a=analyses, uu=us)
+    if save_results:
+        np.savez(f"data/kolmogorov_etkf_{num_ensembles}.npz", uu_a=analyses, uu=us)
 
 
 if __name__ == "__main__":

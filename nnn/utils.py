@@ -54,14 +54,14 @@ def test_on(
         Solution object with results
     """
     tt, u0, uu_ref, yy = data_loader.load_test(f"{train_or_test}", unroll_length)
-    uu_base = filter.model.solve(u0, tt)
+    # uu_base = filter.model.solve(u0, tt)
     # warm up
     filter.unroll(net, u0, yy[:1])
     tic = time.time()
-    uu_f, uu_a = filter.unroll(net, u0, yy)
+    uu_f, uu_a = filter.test(net, u0, yy)
     toc = time.time()
     print(f"elapsed time: {toc - tic:.3e}s, {unroll_length / (toc - tic):.2f}it/s.")
-    uu = Solution(tt, uu_ref, uu_base, uu_f, uu_a, yy)
+    uu = Solution(tt, uu_ref, None, uu_f, uu_a, yy)
     return uu
 
 
